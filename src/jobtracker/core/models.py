@@ -36,6 +36,11 @@ STATUS_VALUES: tuple[str, ...] = ("applied", "in progress", "offer", "rejected")
 DEFAULT_STATUS = "applied"
 DEFAULT_RESUME = ""
 
+# Longest value any field may hold, in characters. Every save is checked
+# against it, and the CSV reader accepts well beyond it, so anything this app
+# writes can be read back.
+MAX_FIELD_CHARS = 250_000
+
 DATE_FORMAT = "%Y-%m-%d"
 _DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
@@ -128,9 +133,17 @@ def validate(record: Record) -> dict[str, str]:
 
     Required: ``posting_url`` and ``applied_on``. ``resume`` and ``status``
     must be one of the allowed choices. Other fields may be blank. Future
-    dates are allowed.
+    dates are allowed. No field may exceed ``MAX_FIELD_CHARS`` characters.
     """
     errors: dict[str, str] = {}
+
+    for header, attr in _HEADER_FIELDS:
+        length = len(getattr(record, attr))
+        if length > MAX_FIELD_CHARS:
+            errors[attr] = (
+                f"{header.capitalize()} is {length:,} characters; the limit is "
+                f"{MAX_FIELD_CHARS:,}."
+            )
 
     if not record.posting_url:
         errors["posting_url"] = "Posting URL is required."

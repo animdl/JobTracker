@@ -17,7 +17,7 @@ from jobtracker.core.csv_store import (
     open_or_create,
     read_snapshot,
 )
-from jobtracker.core.models import HEADERS, Record
+from jobtracker.core.models import HEADERS, MAX_FIELD_CHARS, Record
 from jobtracker.core.settings import load_settings, settings_path
 
 BOM = codecs.BOM_UTF8
@@ -408,6 +408,49 @@ def test_change_during_retry_delay_prevents_replacement(three, tmp_path, monkeyp
     assert flaky.calls == 1  # no second replace attempted
     assert (tmp_path / CSV_FILENAME).read_bytes() == changed["bytes"]
     assert files_in(tmp_path) == [CSV_FILENAME]
+
+
+def test_change_during_staging_prevents_replacement(three, tmp_path, monkeypatch):
+    changed = {}
+    real_fsync = csv_store.os.fsync
+
+    def edit_during_fsync(fd):
+        real_fsync(fd)
+        changed["bytes"] = _external_change(tmp_path)
+
+    monkeypatch.setattr(csv_store.os, "fsync", edit_during_fsync)
+    replace_calls = []
+    monkeypatch.setattr(csv_store, "_replace", lambda *a: replace_calls.append(a))
+    result = append(three, rec(9))
+    monkeypatch.setattr(csv_store.os, "fsync", real_fsync)
+    assert result.status is WriteStatus.CONFLICT
+    assert replace_calls == []
+    assert (tmp_path / CSV_FILENAME).read_bytes() == changed["bytes"]
+    assert files_in(tmp_path) == [CSV_FILENAME]
+
+
+def test_field_over_default_csv_limit_round_trips(tmp_path):
+    big = "x" * (131_072 + 1)  # one past the csv module's default cap
+    snap = open_or_create(tmp_path)
+    assert append(snap, rec(1, posting_text=big)).ok
+    assert read_snapshot(tmp_path).rows[0].posting_text == big
+
+
+def test_reading_survives_a_lowered_csv_limit(tmp_path):
+    big = "x" * 200_000
+    assert append(open_or_create(tmp_path), rec(1, posting_text=big)).ok
+    old = csv.field_size_limit(1000)
+    try:
+        assert read_snapshot(tmp_path).rows[0].posting_text == big
+    finally:
+        csv.field_size_limit(old)
+
+
+def test_oversized_field_is_rejected_before_writing(three, tmp_path):
+    before = (tmp_path / CSV_FILENAME).read_bytes()
+    with pytest.raises(ValueError):
+        append(three, rec(9, notes="x" * (MAX_FIELD_CHARS + 1)))
+    assert (tmp_path / CSV_FILENAME).read_bytes() == before
 
 
 def test_staging_failure_is_write_failure(three, tmp_path, monkeypatch):

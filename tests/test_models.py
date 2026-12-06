@@ -4,6 +4,7 @@ import pytest
 
 from jobtracker.core.models import (
     HEADERS,
+    MAX_FIELD_CHARS,
     RESUME_CHOICES,
     STATUS_VALUES,
     Record,
@@ -198,3 +199,11 @@ def test_core_modules_are_tk_free():
     for mod in (jobtracker.core.models, jobtracker.core.duplicates):
         with open(mod.__file__, encoding="utf-8") as fh:
             assert "tkinter" not in fh.read()
+
+
+@pytest.mark.parametrize("attr", ["posting_text", "notes", "company"])
+def test_field_length_limit(attr):
+    ok = Record(posting_url=VALID_URL, applied_on="2026-01-02", **{attr: "x" * MAX_FIELD_CHARS})
+    assert validate(ok) == {}
+    too_long = ok.copy(**{attr: "x" * (MAX_FIELD_CHARS + 1)})
+    assert set(validate(too_long)) == {attr}

@@ -300,11 +300,13 @@ class EditorDialog(ctk.CTkToplevel):
         # Re-enable the fields before applying: a disabled Tk widget ignores
         # programmatic inserts too.
         self._set_importing(False)
-        self._finish_import(result)
+        self._finish_import(result, job.url)
 
     def _set_importing(self, running: bool) -> None:
         state = "disabled" if running else "normal"
-        for attr in IMPORTED_FIELDS:
+        # The URL is locked too, so the imported fields always belong to the
+        # URL the record is saved with.
+        for attr in ("posting_url", *IMPORTED_FIELDS):
             self.inputs[attr].configure(state=state)
         if self.import_button is not None:
             self.import_button.configure(state=state)
@@ -318,19 +320,21 @@ class EditorDialog(ctk.CTkToplevel):
                 self._spinner.stop()
                 self._spinner.grid_remove()
 
-    def _finish_import(self, result: ImportResult) -> None:
+    def _finish_import(self, result: ImportResult, url: str) -> None:
+        # Apply to the URL that was fetched, not whatever the box holds now.
+        current = self.get_record().copy(posting_url=url)
         if result.ok:
-            self.set_record(apply_import(self.get_record(), result))
+            self.set_record(apply_import(current, result))
             self._set_notice(
                 "Imported from the posting. Review and edit every field before "
                 "saving; fields the posting did not clearly give are blank."
             )
         elif result.needs_paste:
-            self._offer_paste(result)
+            self._offer_paste(result, url)
         else:
             self._show_errors({"posting_url": result.message})
 
-    def _offer_paste(self, result: ImportResult) -> None:
+    def _offer_paste(self, result: ImportResult, url: str) -> None:
         text = ask_paste(
             self,
             title="Paste the posting",
@@ -346,7 +350,8 @@ class EditorDialog(ctk.CTkToplevel):
                 "or click Import to try again."
             )
             return
-        self.set_record(apply_paste(self.get_record(), result, text))
+        record = self.get_record().copy(posting_url=url)
+        self.set_record(apply_paste(record, result, text))
         self._set_notice(
             "Posting text was taken from your paste. Review and edit every field "
             "before saving; fields that could not be identified are blank."

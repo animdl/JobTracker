@@ -34,6 +34,8 @@ TEMP_PREFIX = CSV_FILENAME + ".tmp-"
 RETRY_DELAY_SECONDS = 0.5
 _WRITE_ENCODING = "utf-8-sig"
 
+_READ_FIELD_LIMIT = 1_000_000
+
 # Indirections so tests can inject replacement failures and skip real sleeps.
 _replace = os.replace
 _sleep = time.sleep
@@ -102,6 +104,7 @@ def _parse(data: bytes, path: Path) -> tuple[Record, ...]:
             f"{path} is not valid UTF-8 text (byte {exc.start})."
         ) from exc
 
+    csv.field_size_limit(_READ_FIELD_LIMIT)
     reader = csv.reader(io.StringIO(text, newline=""), strict=True)
     try:
         header = next(reader, None)
@@ -237,11 +240,16 @@ def _write_rows(snapshot: Snapshot, rows: Sequence[Record]) -> WriteResult:
                 WriteStatus.FAILED, f"Could not stage the new {path.name}: {exc}"
             )
 
+        # Check again right before each replace: staging (fsync, especially in
+        # a synced folder) and the retry delay both leave time for an external
+        # change. A tiny window between check and replace remains; os.replace
+        # cannot compare-and-swap.
+        if _current_hash(path) != snapshot.sha256:
+            return _conflict(path)
         try:
             _replace(tmp, path)
         except PermissionError:
             _sleep(RETRY_DELAY_SECONDS)
-            # Preserve an external change made while we waited.
             if _current_hash(path) != snapshot.sha256:
                 return _conflict(path)
             try:

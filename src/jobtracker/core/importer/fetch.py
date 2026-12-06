@@ -39,11 +39,69 @@ class ImportStatus(enum.Enum):
     NETWORK_ERROR = "network_error"  # connection failure or timeout
     HTTP_ERROR = "http_error"  # non-2xx response
     NO_DESCRIPTION = "no_description"  # page fetched, no description text
+    EXPIRED = "expired"  # redirected up to the job board: posting is gone
 
 
 _PASTE_STATUSES = frozenset({
     ImportStatus.NETWORK_ERROR, ImportStatus.HTTP_ERROR, ImportStatus.NO_DESCRIPTION,
+    ImportStatus.EXPIRED,
 })
+
+
+def _path_parts(url: httpx.URL) -> list[str]:
+    return [p for p in url.path.split("/") if p]
+
+
+_ERROR_FLAG_VALUES = frozenset({"true", "1", "yes"})
+
+
+class RedirectSignal(enum.Enum):
+    """How strongly the redirect chain says the posting is gone."""
+
+    NONE = "none"
+    # A page above the posting anywhere in the chain (/acme/jobs/123 ->
+    # /acme). That is how boards answer an expired posting, but some pass
+    # through or end on such a URL for a live one, so a final page that
+    # reads as a job posting overrides it.
+    WEAK = "weak"
+    # An explicit error flag on any hop (Greenhouse's ?error=true).
+    STRONG = "strong"
+
+
+def _is_parent(asked: list[str], url: httpx.URL) -> bool:
+    """``url`` is a page *above* the posting: ``/acme/jobs/123`` ->
+    ``/acme`` or ``/``. Not when the query carries the part of the path
+    that was dropped (``/jobs/42`` -> ``/jobs?gh_jid=42``): that still
+    addresses the posting."""
+    hop = _path_parts(url)
+    if not (len(hop) < len(asked) and asked[: len(hop)] == hop):
+        return False
+    dropped = set(asked[len(hop):])
+    return not any(value in dropped for value in url.params.values())
+
+
+def _has_error_flag(url: httpx.URL) -> bool:
+    return url.params.get("error", "").strip().lower() in _ERROR_FLAG_VALUES
+
+
+def redirect_signal(requested: str, response: httpx.Response) -> RedirectSignal:
+    """What the redirects followed say about the posting. Job boards answer
+    an expired posting with a redirect to the board (often a 200 listing
+    page instead of a 404), and the board may redirect again, e.g. to the
+    employer's careers homepage, so every hop is checked, not just the final
+    URL. Redirects that stay on the posting (another host, a trailing slash,
+    added query parameters) are no signal."""
+    if not response.history:
+        return RedirectSignal.NONE
+    asked = _path_parts(httpx.URL(requested))
+    # history[0] is the request for ``requested`` itself; every later
+    # response is an intermediate redirect target.
+    targets = [r.url for r in response.history[1:]] + [response.url]
+    if any(_has_error_flag(url) for url in targets):
+        return RedirectSignal.STRONG
+    if any(_is_parent(asked, url) for url in targets):
+        return RedirectSignal.WEAK
+    return RedirectSignal.NONE
 
 
 @dataclass(frozen=True)
@@ -122,15 +180,36 @@ def fetch_posting(url: str, *, transport: httpx.BaseTransport | None = None) -> 
             http_status=response.status_code,
         )
 
+    expired = ImportResult(
+        ImportStatus.EXPIRED,
+        message=(
+            f"The posting link redirected to {response.url}; the posting "
+            "has probably expired or been removed."
+        ),
+        http_status=response.status_code,
+    )
+    signal = redirect_signal(url, response)
+    if signal is RedirectSignal.STRONG:
+        return expired
+
     try:
         data = extract_posting(response.text)
     except RecursionError:
         # Pathologically nested markup; treat as a page without a description.
+        if signal is RedirectSignal.WEAK:
+            return expired
         return ImportResult(
             ImportStatus.NO_DESCRIPTION,
             message="No job description was found on the page.",
             http_status=response.status_code,
         )
+
+    # A weak signal stands unless the final page reads as a job posting:
+    # structured JobPosting data, or visible text with role headings.
+    # Visible text alone is not enough, since a board listing or careers
+    # homepage has plenty of it.
+    if signal is RedirectSignal.WEAK and not (data.is_posting and data.posting_text):
+        return expired
 
     status = ImportStatus.OK if data.posting_text else ImportStatus.NO_DESCRIPTION
     return ImportResult(

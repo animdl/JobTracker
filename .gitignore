@@ -13,6 +13,7 @@ dist/
 
 # Runtime files written to the project root by development runs
 /settings.json
+/settings.json.tmp-*
 /recovery-draft.json
 /recovery-draft.json.tmp-*
 /applications.csv.tmp-*

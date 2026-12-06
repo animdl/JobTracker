@@ -26,6 +26,7 @@ from jobtracker.core.importer.cleanup import (
     clean_pasted_units,
     filter_sections,
     has_body,
+    has_role_heading,
     html_units,
     is_hidden,
     parse_html,
@@ -71,6 +72,10 @@ class PostingData:
     req_id: str = ""
     posting_text: str = ""
     source: str = ""
+    # The description reads as a job posting: it came from structured
+    # JobPosting data, or the visible text has role headings such as
+    # Responsibilities. A board listing or careers homepage has neither.
+    is_posting: bool = False
 
 
 # --- JSON-LD -----------------------------------------------------------------
@@ -197,6 +202,17 @@ def _description_units(description: Any) -> list[Unit]:
     return clean_pasted_units(html.unescape(description))
 
 
+def _is_placeholder(posting: dict[str, Any]) -> bool:
+    """A JobPosting whose description is not the job's: its title and
+    employer are present but blank. Workday serves such shells for jobs it
+    no longer shows, with the site's generic careers blurb as description.
+    Omitted fields are not a signal. Matching the page's meta description
+    is not one either: Workday copies the full real description there."""
+    org = posting.get("hiringOrganization")
+    blank_org = isinstance(org, dict) and "name" in org and not _text(org.get("name"))
+    return "title" in posting and not _text(posting.get("title")) and blank_org
+
+
 def _has_description(units: list[Unit]) -> bool:
     if not has_body(units):
         return False
@@ -271,6 +287,10 @@ def extract_posting(page: str) -> PostingData:
         chosen = postings[0]
         for posting in postings:
             candidate = _description_units(posting.get("description"))
+            # Role headings (Responsibilities, Qualifications) mark a real
+            # description, whatever the metadata around it looks like.
+            if not has_role_heading(candidate) and _is_placeholder(posting):
+                continue
             if _has_description(candidate):
                 chosen, units, source = posting, candidate, SOURCE_JSON_LD
                 break
@@ -288,4 +308,7 @@ def extract_posting(page: str) -> PostingData:
     if not fields["req_id"]:
         fields["req_id"] = visible_req_id(soup)
 
-    return PostingData(posting_text=render(units), source=source, **fields)
+    is_posting = source == SOURCE_JSON_LD or (bool(units) and has_role_heading(units))
+    return PostingData(
+        posting_text=render(units), source=source, is_posting=is_posting, **fields
+    )

@@ -16,13 +16,15 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
+from jobtracker.core import recovery
 from jobtracker.core.csv_store import (
     CsvOpenError,
     Snapshot,
     activate_folder,
     read_snapshot,
 )
-from jobtracker.core.models import STATUS_VALUES
+from jobtracker.core.editing import EditorSession, check_current
+from jobtracker.core.models import STATUS_VALUES, Record, new_record
 from jobtracker.core.settings import (
     SettingsError,
     check_install_dir_writable,
@@ -30,6 +32,8 @@ from jobtracker.core.settings import (
     resolve_install_dir,
 )
 from jobtracker.core.view import ViewRow, ViewState, build_view
+from jobtracker.ui.dialogs import ask_choice
+from jobtracker.ui.editor import EditorCallbacks, EditorDialog
 from jobtracker.ui.table import ApplicationsTable
 
 APP_TITLE = "JobTracker"
@@ -40,7 +44,7 @@ _RESUME_OPTIONS = (_ALL, "Cyber", "SE", _BLANK_RESUME)
 _STATUS_OPTIONS = (_ALL, *STATUS_VALUES)
 
 # Called with the original CSV position of a double-clicked row and the
-# snapshot the table was rendered from (Step 7 attaches the editor here).
+# snapshot the table was rendered from. Defaults to opening the editor.
 RowOpenHandler = Callable[[int, Snapshot], None]
 
 
@@ -54,8 +58,9 @@ class App(ctk.CTk):
     ) -> None:
         super().__init__()
         self.install_dir = Path(install_dir)
-        self.on_open_row = on_open_row
+        self.on_open_row = on_open_row if on_open_row is not None else self.open_row_editor
         self._snapshot: Snapshot | None = None
+        self._editors: set[EditorDialog] = set()
         self._state = ViewState()
         self._rows: list[ViewRow] = []
 
@@ -117,7 +122,15 @@ class App(ctk.CTk):
         self.change_folder_button = ctk.CTkButton(
             bar, text="Change CSV Folder", command=self.change_folder
         )
-        self.change_folder_button.grid(row=0, column=6)
+        self.change_folder_button.grid(row=0, column=6, padx=(0, 8))
+
+        self.new_button = ctk.CTkButton(
+            bar,
+            text="New Application",
+            command=self.new_application,
+            state="disabled",  # enabled once a folder is active
+        )
+        self.new_button.grid(row=0, column=7)
 
     def _build_status_bar(self) -> None:
         bar = ctk.CTkFrame(self, fg_color="transparent")
@@ -147,21 +160,74 @@ class App(ctk.CTk):
                 parent=self,
             )
             self.change_folder()
-            return
+        else:
+            try:
+                # Reopen only: a missing CSV in the saved folder is reported
+                # rather than silently re-created empty.
+                snapshot = read_snapshot(folder)
+            except CsvOpenError as exc:
+                self._show_error(
+                    "Could not open the saved CSV folder",
+                    f"{exc}\n\nUse Change CSV Folder to choose a folder.",
+                )
+                return
+            self.set_snapshot(snapshot)
+        if self._snapshot is not None:
+            self.offer_recovery_draft()
+
+    def offer_recovery_draft(self) -> None:
+        """Offer **Reopen** / **Discard** for a stored recovery draft. Closing
+        the prompt keeps the draft for the next launch."""
         try:
-            # Reopen only: a missing CSV in the saved folder is reported
-            # rather than silently re-created empty.
-            snapshot = read_snapshot(folder)
-        except CsvOpenError as exc:
-            self._show_error(
-                "Could not open the saved CSV folder",
-                f"{exc}\n\nUse Change CSV Folder to choose a folder.",
-            )
+            draft = recovery.load_draft(self.install_dir)
+        except recovery.DraftLoadError as exc:
+            if messagebox.askyesno(
+                "Recovery draft unreadable",
+                f"{exc}\n\nDiscard it? Choose No to keep the file for now.",
+                icon=messagebox.WARNING,
+                default=messagebox.NO,
+                parent=self,
+            ):
+                self._discard_draft()
             return
-        self.set_snapshot(snapshot)
+        if draft is None:
+            return
+
+        rec = draft.record
+        summary = "\n".join(
+            f"{label}: {value}"
+            for label, value in (
+                ("Company", rec.company),
+                ("Role", rec.role),
+                ("Applied on", rec.applied_on),
+                ("Posting URL", rec.posting_url),
+            )
+            if value
+        )
+        choice = ask_choice(
+            self,
+            title="Unsaved application",
+            message="An application that could not be saved earlier was kept "
+            "as a recovery draft.\n\n" + summary + "\n\nReopen it as a new "
+            "application, or discard it?",
+            choices=(("Reopen", "reopen"), ("Discard", "discard")),
+            default="reopen",
+        )
+        if choice == "reopen":
+            self.new_application(record=draft.record, draft=draft)
+        elif choice == "discard":
+            self._discard_draft()
+
+    def _discard_draft(self) -> None:
+        try:
+            recovery.discard_draft(self.install_dir)
+        except recovery.DraftError as exc:
+            self._show_error("Could not discard the recovery draft", str(exc))
 
     def change_folder(self) -> None:
         """Pick a folder; switch only if its CSV opens and settings save."""
+        if self._editors:
+            return  # forms are bound to the active CSV (button is disabled)
         initial = self._snapshot.path.parent if self._snapshot else None
         chosen = filedialog.askdirectory(
             parent=self,
@@ -187,8 +253,22 @@ class App(ctk.CTk):
     def set_snapshot(self, snapshot: Snapshot) -> None:
         """Show ``snapshot``'s rows (also how later steps refresh the table)."""
         self._snapshot = snapshot
+        self.new_button.configure(state="normal")
         self._update_folder_label()
         self.refresh_view()
+
+    def refresh_from_disk(self) -> bool:
+        """Reload the active CSV into the table. On failure the current rows
+        stay and an error is shown."""
+        if self._snapshot is None:
+            return False
+        try:
+            snapshot = read_snapshot(self._snapshot.path.parent)
+        except CsvOpenError as exc:
+            self._show_error("Could not reload applications.csv", str(exc))
+            return False
+        self.set_snapshot(snapshot)
+        return True
 
     def _update_folder_label(self) -> None:
         if self._snapshot is None:
@@ -234,18 +314,92 @@ class App(ctk.CTk):
                 text=f"Showing {len(self._rows)} of {len(records)} applications"
             )
 
-    # --- Row opening (editor connection point) ------------------------------
+    # --- Editors ----------------------------------------------------------------
 
     def _open_row(self, position: int) -> None:
         if self._snapshot is None:
             return
-        if self.on_open_row is not None:
-            self.on_open_row(position, self._snapshot)
-        else:
-            record = self._snapshot.rows[position]
-            self.count_label.configure(
-                text=f"Opened CSV row {position + 1}: {record.company or '(no company)'}"
+        self.on_open_row(position, self._snapshot)
+
+    def _current_for_form(self) -> Snapshot | None:
+        """Snapshot for a form opening now, re-read from disk. Refreshes the
+        table if the file changed. ``None`` (with an error shown) if the CSV
+        cannot be read."""
+        if self._snapshot is None:
+            return None
+        try:
+            check = check_current(self._snapshot)
+        except CsvOpenError as exc:
+            self._show_error("Could not open applications.csv", str(exc))
+            return None
+        if check.stale:
+            self.set_snapshot(check.snapshot)
+        return check.snapshot
+
+    def new_application(
+        self, record: Record | None = None, draft: recovery.Draft | None = None
+    ) -> EditorDialog | None:
+        """Open a new-application form (``draft`` when reopening a recovery
+        draft). The form's snapshot is captured now."""
+        snapshot = self._current_for_form()
+        if snapshot is None:
+            return None
+        session = EditorSession.new(self.install_dir, snapshot, draft=draft)
+        title = "Recovered Application" if draft is not None else "New Application"
+        return self._open_editor(session, record or new_record(), title)
+
+    def open_row_editor(self, position: int, displayed: Snapshot) -> EditorDialog | None:
+        """Open the edit form for the row at original CSV ``position`` of the
+        ``displayed`` snapshot. If the file changed since the table was
+        drawn, refresh the table and ask the user to select the row again
+        rather than risk opening a different row at that position."""
+        try:
+            check = check_current(displayed)
+        except CsvOpenError as exc:
+            self._show_error("Could not open applications.csv", str(exc))
+            return None
+        if check.stale:
+            self.set_snapshot(check.snapshot)
+            messagebox.showinfo(
+                "applications.csv changed",
+                "applications.csv changed since the table was loaded. The "
+                "table has been refreshed; select the application again.",
+                parent=self,
             )
+            return None
+        session = EditorSession.for_row(self.install_dir, check.snapshot, position)
+        record = session.original
+        name = record.company or record.role or f"row {position + 1}"
+        return self._open_editor(session, record, f"Edit Application - {name}")
+
+    def _open_editor(self, session: EditorSession, record: Record, title: str) -> EditorDialog:
+        dialog = EditorDialog(
+            self,
+            session,
+            record,
+            EditorCallbacks(
+                refresh_from_disk=self.refresh_from_disk,
+                closed=self._editor_closed,
+            ),
+            title=title,
+        )
+        self._editors.add(dialog)
+        self._update_editor_controls()
+        return dialog
+
+    def _editor_closed(self, dialog: EditorDialog) -> None:
+        self._editors.discard(dialog)
+        self._update_editor_controls()
+
+    @property
+    def open_editors(self) -> frozenset[EditorDialog]:
+        return frozenset(self._editors)
+
+    def _update_editor_controls(self) -> None:
+        # Every open form is bound to the active CSV; switching folders
+        # underneath one would let it write to a file it never read.
+        state = "disabled" if self._editors else "normal"
+        self.change_folder_button.configure(state=state)
 
     # --- Helpers --------------------------------------------------------------
 

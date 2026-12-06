@@ -17,9 +17,13 @@ from jobtracker.core.importer.fetch import (
     ImportStatus,
     fetch_posting,
 )
+from jobtracker.core.importer.job import ImportJob, apply_import, apply_paste
 
 __all__ = [
     "IMPORTED_FIELDS",
+    "ImportJob",
+    "apply_import",
+    "apply_paste",
     "REQUEST_HEADERS",
     "TIMEOUT_SECONDS",
     "USER_AGENT",

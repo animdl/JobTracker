@@ -17,8 +17,20 @@ import customtkinter as ctk
 
 from jobtracker.core.csv_store import WriteStatus
 from jobtracker.core.editing import EditorSession, RecoveryStatus, store_recovery_draft
-from jobtracker.core.models import RESUME_CHOICES, STATUS_VALUES, Record
-from jobtracker.ui.dialogs import confirm_duplicates
+from jobtracker.core.importer import (
+    IMPORTED_FIELDS,
+    ImportJob,
+    ImportResult,
+    apply_import,
+    apply_paste,
+    fetch_posting,
+)
+from jobtracker.core.importer.job import Fetcher
+from jobtracker.core.models import RESUME_CHOICES, STATUS_VALUES, Record, is_valid_url
+from jobtracker.ui.dialogs import ask_paste, confirm_duplicates
+
+# How often the Tk thread checks a running import for its result.
+_IMPORT_POLL_MS = 100
 
 _BLANK_RESUME = "(blank)"
 _RESUME_LABELS = tuple(_BLANK_RESUME if r == "" else r for r in RESUME_CHOICES)
@@ -61,12 +73,17 @@ class EditorDialog(ctk.CTkToplevel):
         callbacks: EditorCallbacks,
         *,
         title: str,
+        fetch: Fetcher = fetch_posting,
     ) -> None:
         super().__init__(master)
         self.session = session
         self._callbacks = callbacks
         self._busy = False
         self._closed = False
+        self._fetch = fetch
+        self._import_job: ImportJob | None = None
+        self.import_button = None
+        self._spinner = None
 
         self.title(title)
         self.geometry("760x760")
@@ -109,13 +126,15 @@ class EditorDialog(ctk.CTkToplevel):
                 self._default_border = entry.cget("border_color")
             self.inputs[attr] = entry
             if attr == "posting_url":
-                # Step 8 attaches the posting import action here, beside
-                # the URL it imports from. Empty (and zero-sized) until then;
-                # it grows to fit whatever Step 8 places in it.
+                # The posting import action sits beside the URL it imports
+                # from. Only new applications import; edit forms leave this
+                # frame empty (and zero-sized).
                 self.import_frame = ctk.CTkFrame(
                     form, fg_color="transparent", width=0, height=0
                 )
                 self.import_frame.grid(row=row, column=2, sticky="e", padx=(8, 0))
+                if self.session.is_new:
+                    self._build_import_controls()
             elif hint:
                 ctk.CTkLabel(form, text=hint, text_color="gray").grid(
                     row=row, column=2, sticky="w", padx=(8, 0)
@@ -150,6 +169,19 @@ class EditorDialog(ctk.CTkToplevel):
             form, text="", anchor="w", justify="left", text_color=("#b91c1c", "#f87171")
         )
         self._errors.grid(row=row, column=1, columnspan=2, sticky="ew", pady=(6, 0))
+
+    def _build_import_controls(self) -> None:
+        self.import_button = ctk.CTkButton(
+            self.import_frame, text="Import", width=90, command=self.start_import
+        )
+        self.import_button.grid(row=0, column=1)
+        # Indeterminate spinner, shown only while an import runs.
+        self._spinner = ctk.CTkProgressBar(
+            self.import_frame, mode="indeterminate", width=70, height=8
+        )
+        self._spinner.grid(row=0, column=0, padx=(0, 8))
+        self._spinner.grid_remove()
+        self.inputs["posting_url"].bind("<Return>", lambda _e: self.start_import())
 
     def _build_buttons(self) -> None:
         bar = ctk.CTkFrame(self, fg_color="transparent")
@@ -225,10 +257,105 @@ class EditorDialog(ctk.CTkToplevel):
         else:
             self._notice.grid_remove()
 
+    # --- Import -------------------------------------------------------------------
+
+    @property
+    def importing(self) -> bool:
+        return self._import_job is not None
+
+    def start_import(self) -> None:
+        """Validate the posting URL, then import it in a background thread.
+        The form's CSV snapshot was captured when it opened, before this."""
+        if (
+            self._closed or self._busy or self.importing
+            or not self.session.is_new or self.session.saving_disabled
+        ):
+            return
+        entry = self.inputs["posting_url"]
+        url = entry.get().strip()
+        if not is_valid_url(url):
+            self._show_errors({
+                "posting_url": "Enter an http:// or https:// posting URL to import."
+                if not url
+                else "Posting URL must be an http:// or https:// address with a host."
+            })
+            return
+        self._show_errors({})
+        entry.delete(0, "end")
+        entry.insert(0, url)
+        self._set_notice("")
+        self._set_importing(True)
+        self._import_job = ImportJob(url, self._fetch).start()
+        self.after(_IMPORT_POLL_MS, self._poll_import)
+
+    def _poll_import(self) -> None:
+        job = self._import_job
+        if self._closed or job is None:
+            return  # form closed: the job was canceled, its result dropped
+        result = job.poll()
+        if result is None:
+            self.after(_IMPORT_POLL_MS, self._poll_import)
+            return
+        self._import_job = None
+        # Re-enable the fields before applying: a disabled Tk widget ignores
+        # programmatic inserts too.
+        self._set_importing(False)
+        self._finish_import(result)
+
+    def _set_importing(self, running: bool) -> None:
+        state = "disabled" if running else "normal"
+        for attr in IMPORTED_FIELDS:
+            self.inputs[attr].configure(state=state)
+        if self.import_button is not None:
+            self.import_button.configure(state=state)
+        if not self.session.saving_disabled:
+            self.save_button.configure(state=state)
+        if self._spinner is not None:
+            if running:
+                self._spinner.grid()
+                self._spinner.start()
+            else:
+                self._spinner.stop()
+                self._spinner.grid_remove()
+
+    def _finish_import(self, result: ImportResult) -> None:
+        if result.ok:
+            self.set_record(apply_import(self.get_record(), result))
+            self._set_notice(
+                "Imported from the posting. Review and edit every field before "
+                "saving; fields the posting did not clearly give are blank."
+            )
+        elif result.needs_paste:
+            self._offer_paste(result)
+        else:
+            self._show_errors({"posting_url": result.message})
+
+    def _offer_paste(self, result: ImportResult) -> None:
+        text = ask_paste(
+            self,
+            title="Paste the posting",
+            message=f"{result.message}\n\nOpen the posting in your browser, copy "
+            "the job description, and paste it below. It is cleaned up the same "
+            "way as an import, and you can edit everything before saving.",
+        )
+        if self._closed:
+            return
+        if text is None or not text.strip():
+            self._set_notice(
+                "The posting could not be imported. Fill in the fields by hand, "
+                "or click Import to try again."
+            )
+            return
+        self.set_record(apply_paste(self.get_record(), result, text))
+        self._set_notice(
+            "Posting text was taken from your paste. Review and edit every field "
+            "before saving; fields that could not be identified are blank."
+        )
+
     # --- Save ---------------------------------------------------------------------
 
     def save(self) -> None:
-        if self._busy or self.session.saving_disabled:
+        if self._busy or self.importing or self.session.saving_disabled:
             return
         self._busy = True
         try:
@@ -386,5 +513,9 @@ class EditorDialog(ctk.CTkToplevel):
         if self._closed:
             return
         self._closed = True
+        if self._import_job is not None:
+            # Drop a pending import result; other forms have their own jobs.
+            self._import_job.cancel()
+            self._import_job = None
         self.destroy()
         self._callbacks.closed(self)

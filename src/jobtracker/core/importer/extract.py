@@ -27,6 +27,7 @@ from jobtracker.core.importer.cleanup import (
     filter_sections,
     has_body,
     html_units,
+    is_hidden,
     parse_html,
     render,
 )
@@ -44,6 +45,19 @@ _LABEL_ONLY_RE = re.compile(rf"{_ID_LABEL}\s*[:#]?", re.I)
 _TOKEN_ONLY_RE = re.compile(_ID_TOKEN)
 _HAS_TAG_RE = re.compile(r"<[A-Za-z/!]")
 _WS_RE = re.compile(r"\s+")
+_RECRUITING_INTRO_RE = re.compile(
+    r"^\W*(?:join (?:our|the) talent community|stay connected with)\b", re.I
+)
+_RECRUITING_LINKS_RE = re.compile(
+    r"get the latest news\b.*(?:new roles|never miss an opportunity)|career site\b.*life blog",
+    re.I,
+)
+_UNAVAILABLE_RE = re.compile(
+    r"^(?:(?:this|the) (?:job|position|posting)(?: is)? "
+    r"(?:no longer (?:available|accepting applications)|has (?:expired|been filled))"
+    r"|(?:job|position) (?:unavailable|not found))\b",
+    re.I,
+)
 
 
 @dataclass(frozen=True)
@@ -183,12 +197,29 @@ def _description_units(description: Any) -> list[Unit]:
     return clean_pasted_units(html.unescape(description))
 
 
+def _has_description(units: list[Unit]) -> bool:
+    if not has_body(units):
+        return False
+    if any(_UNAVAILABLE_RE.match(unit.text) for unit in units):
+        return False
+    body = [unit.text for unit in units if unit.kind != "heading"]
+    # Some pages put a flattened recruiting footer in JobPosting.description.
+    # Only reject this signature when there is no separate description block.
+    if len(body) == 1:
+        text = _WS_RE.sub(" ", body[0])
+        if _RECRUITING_INTRO_RE.match(text) and _RECRUITING_LINKS_RE.search(text):
+            return False
+    return True
+
+
 # --- Visible HTML ------------------------------------------------------------
 
 def _visible_description(soup: BeautifulSoup) -> list[Unit]:
     for container in soup.find_all(["main", "article"]):
+        if is_hidden(container) or any(is_hidden(parent) for parent in container.parents):
+            continue
         units = filter_sections(html_units(container, exclude=_DESCRIPTION_EXCLUDE))
-        if has_body(units):
+        if _has_description(units):
             return units
     return []
 
@@ -240,7 +271,7 @@ def extract_posting(page: str) -> PostingData:
         chosen = postings[0]
         for posting in postings:
             candidate = _description_units(posting.get("description"))
-            if has_body(candidate):
+            if _has_description(candidate):
                 chosen, units, source = posting, candidate, SOURCE_JSON_LD
                 break
         fields = {

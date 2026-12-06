@@ -1,18 +1,10 @@
 """Turn posting descriptions (HTML) and pasted posting text into plain text.
 
 Both inputs are split into *units*: headings, paragraphs and list items.
-Headings are h1-h4, bold-only lines, and short lines ending in ``:`` (plus
-Markdown ``#`` and ``**bold**`` lines in pasted text). A heading that matches
-the drop list (compensation, benefits, EEO, ...) removes its whole section,
-up to the next heading of any kind. Everything else is kept with the
-employer's wording unchanged; only whitespace and list markers are
-normalised: list items become ``- `` bullets and paragraphs are separated by
-blank lines.
-
-Ending a dropped section at *any* heading errs on the side of keeping text:
-a stray sub-heading inside a benefits block may leave some benefits text in
-the draft, which the user can delete, but a responsibilities section is
-never lost because of an unrelated heading above it.
+Headings come from HTML formatting, plain-text markup, or recognizable
+standalone labels. A boilerplate heading removes its section up to the next
+heading. Retained text keeps the employer's wording, with plain-text list
+markers and blank lines between paragraphs.
 """
 
 from __future__ import annotations
@@ -25,15 +17,36 @@ from dataclasses import dataclass
 from bs4 import BeautifulSoup, MarkupResemblesLocatorWarning, NavigableString, Tag
 from bs4.element import PreformattedString
 
-# Section headings that drop their section. Matched case-insensitively on
-# word boundaries anywhere in the heading text.
+_PAY_OR_PERKS = (
+    r"(?:total )?compensation(?: package)?|(?:base )?salar(?:y|ies)(?: ranges?)?"
+    r"|(?:base )?pay ranges?(?: transparency)?|pay transparency(?: disclosure)?"
+    r"|(?:employee |comprehensive )?benefits?(?: package)?|perks?|equity"
+)
 _DROP_HEADING_RE = re.compile(
-    r"\b(?:"
-    r"compensation|salar(?:y|ies)|pay\s+ranges?|benefits?|perks?"
-    r"|about\s+us|our\s+mission|who\s+we\s+are"
-    r"|eeoc?|equal\s+(?:employment\s+)?opportunit(?:y|ies)"
-    r"|accommodations?|privacy|legal"
-    r")\b",
+    rf"(?:{_PAY_OR_PERKS})(?:\s*(?:&|and|,|/)\s*(?:{_PAY_OR_PERKS}))*"
+    r"|what we offer|how we['’]ll take care of you"
+    r"|about (?:us|the company)|(?:our )?mission|who we are"
+    r"|(?:applicant )?disclosures?|eeoc?(?: statement)?"
+    r"|equal (?:employment )?opportunit(?:y|ies)(?: (?:statement|policy|employer))?"
+    r"|(?:reasonable )?accommodations?|(?:applicant )?privacy(?: (?:notice|policy|statement))?"
+    r"|legal(?: (?:notice|disclaimer|disclosures?))?",
+    re.IGNORECASE,
+)
+_ROLE_HEADING_RE = re.compile(
+    r"about the (?:role|team)(?: \+ role)?|the (?:role|opportunity)|role overview|job description"
+    r"|(?:[\w-]+ ){0,5}(?:responsibilities|qualifications|requirements|skills)"
+    r"|what you(?:['’]ll| will) do|what you (?:bring|need)(?: to the table)?"
+    r"|what we['’]re looking for|bonus points|nice to haves?(?: \(but not required\))?"
+    r"|a typical day|the impact you will drive|desirable skills, knowledge, and experience",
+    re.IGNORECASE,
+)
+_PAGE_LABELS = frozenset({"back to jobs", "apply", "apply now", "apply for this job"})
+_BOILERPLATE_LINE_RE = re.compile(
+    r"(?:applicant )?privacy:|equal (?:employment )?opportunity:"
+    r"|[^.!?]{1,60} is (?:proud to be )?an equal (?:employment )?opportunity (?:employer|workplace)\b"
+    r"|[^.!?]{1,60} (?:provides|offers) reasonable accommodations? to (?:qualified |eligible )?(?:individuals|applicants)\b"
+    r"|(?:please tell us|let us know) if you require a reasonable accommodation to apply\b"
+    r"|in addition to the base pay range\b|base pay for the successful applicant\b",
     re.IGNORECASE,
 )
 
@@ -93,8 +106,8 @@ def _is_colon_heading(text: str) -> bool:
 
 
 def is_dropped_heading(text: str) -> bool:
-    """True if a section with this heading is removed by cleanup."""
-    return bool(_DROP_HEADING_RE.search(text))
+    """Match complete section labels so role headings like Legal Counsel stay."""
+    return bool(_DROP_HEADING_RE.fullmatch(_collapse(text).rstrip(":").rstrip()))
 
 
 def filter_sections(units: list[Unit]) -> list[Unit]:
@@ -103,10 +116,17 @@ def filter_sections(units: list[Unit]) -> list[Unit]:
     kept: list[Unit] = []
     dropping = False
     for unit in units:
+        if unit.text.casefold() in _PAGE_LABELS:
+            continue
         if unit.kind == "heading":
             dropping = is_dropped_heading(unit.text)
         if not dropping:
-            kept.append(unit)
+            text = "\n".join(
+                line for line in unit.text.split("\n")
+                if not _BOILERPLATE_LINE_RE.match(line)
+            ).strip("\n")
+            if text:
+                kept.append(Unit(unit.kind, text, unit.depth))
     return kept
 
 
@@ -174,7 +194,7 @@ class _Builder:
             if not text:
                 continue
             bold_only = all(bold for s, bold in runs if s.strip())
-            if (bold_only and len(text) <= _BOLD_HEADING_MAX_CHARS) or _is_colon_heading(text):
+            if (bold_only and len(text) <= _BOLD_HEADING_MAX_CHARS) or _is_colon_heading(text) or is_dropped_heading(text):
                 self._add_para(para)
                 para = []
                 self.units.append(Unit("heading", text))
@@ -322,7 +342,7 @@ def pasted_units(text: str) -> list[Unit]:
         elif m := _BULLET_RE.match(line):
             flush()
             units.append(Unit("item", m["text"].strip()))
-        elif _is_colon_heading(line):
+        elif _is_colon_heading(line) or is_dropped_heading(line) or _ROLE_HEADING_RE.fullmatch(line):
             flush()
             units.append(Unit("heading", line))
         else:
@@ -338,8 +358,8 @@ def clean_pasted_units(text: str) -> list[Unit]:
 def clean_pasted_text(text: str) -> str:
     """Clean pasted posting text into editable plain text.
 
-    Heading cues in plain text are Markdown ``#`` headings, lines wrapped in
-    ``**`` or ``__``, and short lines ending in ``:``. Bullet markers such as
+    Heading cues in plain text include Markdown formatting, short lines
+    ending in ``:``, and recognizable standalone labels. Bullet markers such as
     ``*``, ``•`` and ``–`` become ``- ``. Line breaks inside a paragraph are
     kept.
     """

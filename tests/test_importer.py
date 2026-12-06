@@ -253,6 +253,41 @@ def test_title_only_main_is_not_a_description():
     assert extract_posting(page).posting_text == ""
 
 
+def test_visible_description_skips_hidden_containers_and_ancestors():
+    page = (
+        "<main hidden><p>Hidden placeholder.</p></main>"
+        "<div aria-hidden='true'><article><p>Also hidden.</p></article></div>"
+        "<article><p>Maintain the deployment platform.</p></article>"
+    )
+    assert extract_posting(page).posting_text == "Maintain the deployment platform."
+
+
+RECRUITING_COPY = (
+    "🌟 Join Our Talent Community here! Stay connected with the company: "
+    "Get the latest news and find out about new roles. Career Site · Life Blog"
+)
+
+
+def test_recruiting_copy_in_jsonld_falls_back_to_visible_description():
+    page = jsonld_page(
+        posting(description=RECRUITING_COPY, identifier={"value": "JR-42"}),
+        body="<main><p>Improve the metrics platform.</p></main>",
+    )
+    result = extract_posting(page)
+    assert result.source == "html"
+    assert result.posting_text == "Improve the metrics platform."
+    assert result.req_id == "JR-42"
+
+
+def test_recruiting_copy_alongside_role_does_not_trigger_fallback():
+    page = jsonld_page(posting(
+        description=f"<p>{RECRUITING_COPY}</p><h2>Responsibilities</h2><p>Build tools.</p>"
+    ))
+    result = extract_posting(page)
+    assert result.source == "json-ld"
+    assert "Build tools." in result.posting_text
+
+
 # --- Visible requisition IDs -------------------------------------------------
 
 @pytest.mark.parametrize(
@@ -338,6 +373,16 @@ def test_cleanup_empty_input():
     assert clean_description_html("   ") == ""
 
 
+def test_cleanup_removes_navigation_disclosures_and_explicit_policy_lines():
+    markup = (
+        "<a>Back to jobs</a><h2>Legal Counsel Responsibilities</h2>"
+        "<p>Review contracts.</p><p>Example is proud to be an equal opportunity employer.</p>"
+        "<p>Example provides reasonable accommodations to qualified individuals.</p>"
+        "<h3>Disclosures</h3><p>Read our privacy policy.</p><h2>Apply for this job</h2>"
+    )
+    assert clean_description_html(markup) == "Legal Counsel Responsibilities\n\nReview contracts."
+
+
 # --- Pasted text -------------------------------------------------------------
 
 PASTED = """\
@@ -374,8 +419,6 @@ def test_pasted_text_keeps_and_removes_sections():
         "Senior QA Engineer\nAcme Corp is hiring.\n\n"
         "What you'll do:\n\n- Test the anvils\n- Report   bugs\n- Automate checks\n\n"
         "Requirements:\n\n- 5 years QA\n\n"
-        # "Benefits" without a heading cue is not a heading, so it and its
-        # line follow the dropped Compensation section (both removed).
         "How to apply\n\nSend a cover letter."
     )
 
@@ -387,6 +430,21 @@ def test_pasted_text_without_headings_is_unchanged_but_trimmed():
 
 def test_pasted_text_all_removed():
     assert clean_pasted_text("Benefits:\n- lunch\nPrivacy:\nwe log") == ""
+
+
+@pytest.mark.parametrize("heading", [
+    "Equity", "Benefits", "Pay Range Transparency", "Compensation",
+    "What we offer", "How We’ll Take Care of You",
+])
+def test_cleanup_recognizes_boilerplate_and_role_headings_without_punctuation(heading):
+    expected = "Legal Counsel Responsibilities\n\n- Review contracts."
+    plain = f"{heading}\nA boilerplate paragraph.\n\nLegal Counsel Responsibilities\n• Review contracts."
+    markup = (
+        f"<h3>{heading}</h3><p>A boilerplate paragraph.</p>"
+        "<h3>Legal Counsel Responsibilities</h3><ul><li>Review contracts.</li></ul>"
+    )
+    assert clean_pasted_text(plain) == expected
+    assert clean_description_html(markup) == expected
 
 
 # --- Fetch (simulated HTTP) --------------------------------------------------
@@ -406,6 +464,18 @@ class Recorder:
 
 def html_response(text: str, status: int = 200) -> httpx.Response:
     return httpx.Response(status, text=text, headers={"Content-Type": "text/html; charset=utf-8"})
+
+
+@pytest.mark.parametrize("description, body", [
+    (RECRUITING_COPY, "<main><h1>Careers</h1><button>Apply now</button></main>"),
+    (None, "<main><h1>Job unavailable</h1><p>This job is no longer accepting applications.</p></main>"),
+])
+def test_http_200_without_role_content_needs_paste(description, body):
+    page = jsonld_page(posting(description=description, identifier={"value": "JR-42"}), body=body)
+    result = fetch_posting(URL, transport=Recorder(lambda _: html_response(page)).transport())
+    assert result.status is ImportStatus.NO_DESCRIPTION
+    assert result.needs_paste and not result.posting_text
+    assert result.req_id == "JR-42"
 
 
 def test_fetch_get_configuration_and_success():

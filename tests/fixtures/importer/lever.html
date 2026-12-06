@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<!-- Hand-built fixture modelled on a Lever postings page: JSON-LD is a list
+     holding an Organization and a JobPosting with raw HTML in its
+     description, several locations and TELECOMMUTE. No identifier is given.
+     Company and content are fictional. -->
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Fabrikam - Backend Software Engineer</title>
+  <script type="application/ld+json">
+  [
+    {"@context": "http://schema.org", "@type": "Organization", "name": "Fabrikam Inc."},
+    {
+      "@context": "http://schema.org",
+      "@type": "JobPosting",
+      "title": "Backend Software Engineer",
+      "hiringOrganization": {"@type": "Organization", "name": "Fabrikam"},
+      "jobLocationType": "TELECOMMUTE",
+      "jobLocation": [
+        {"@type": "Place", "address": {"@type": "PostalAddress", "addressLocality": "Austin", "addressRegion": "TX", "addressCountry": "US"}},
+        {"@type": "Place", "address": {"@type": "PostalAddress", "addressLocality": "Toronto", "addressRegion": "ON", "addressCountry": "CA"}}
+      ],
+      "description": "<div><b>Who we are</b></div><div>Fabrikam is a 200-person company on a mission to simplify payroll.</div><div><br></div><div><b>The opportunity</b></div><div>We're hiring a backend engineer to own our payments ledger.</div><div>You'll report to the Director of Engineering.</div><div><br></div><div>What you'll do:</div><ul><li>Design and ship services in Go and Postgres</li><li>Improve reliability (on-call one week in six)<ul><li>Write runbooks</li></ul></li></ul><div>Perks:</div><ul><li>Home-office budget</li><li>Learning stipend</li></ul><div>What we're looking for:</div><ul><li>4+ years building backend systems</li></ul><h2>Privacy notice</h2><div>Read how we process candidate data.</div>",
+      "employmentType": "Full-time"
+    }
+  ]
+  </script>
+</head>
+<body>
+  <div class="content-wrapper posting-page">
+    <div class="posting-header"><h2>Backend Software Engineer</h2></div>
+    <div class="section-wrapper page-full-width">
+      <div class="section page-centered">Fabrikam is a 200-person company on a mission to simplify payroll.</div>
+    </div>
+  </div>
+</body>
+</html>

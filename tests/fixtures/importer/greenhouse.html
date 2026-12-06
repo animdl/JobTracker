@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<!-- Hand-built fixture modelled on a Greenhouse job board page: one JSON-LD
+     JobPosting whose description is entity-escaped HTML, plus the visible
+     posting and an application form. Company and content are fictional. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Job Application for Security Engineer at Northwind Labs</title>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "JobPosting",
+    "title": "Security Engineer &amp; Incident Responder",
+    "datePosted": "2026-11-20",
+    "hiringOrganization": {
+      "@type": "Organization",
+      "name": "Northwind Labs",
+      "logo": "https://example.com/logo.png"
+    },
+    "identifier": {
+      "@type": "PropertyValue",
+      "name": "Northwind Labs",
+      "value": "0042"
+    },
+    "jobLocation": {
+      "@type": "Place",
+      "address": {
+        "@type": "PostalAddress",
+        "addressLocality": "Zürich",
+        "addressRegion": "ZH",
+        "addressCountry": "CH"
+      }
+    },
+    "description": "&lt;p&gt;Northwind Labs builds tools that keep hospital networks running.&lt;/p&gt;&lt;p&gt;&lt;strong&gt;About the role&lt;/strong&gt;&lt;/p&gt;&lt;p&gt;You will join a  small team that   owns detection and response for our cloud estate. You'll work closely with platform engineers.&lt;/p&gt;&lt;p&gt;&lt;strong&gt;What you'll do&lt;/strong&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Triage alerts and lead incident response, end to end.&lt;/li&gt;&lt;li&gt;Write detections in &lt;em&gt;Sigma&lt;/em&gt; and KQL.&lt;/li&gt;&lt;/ul&gt;&lt;h3&gt;Compensation&lt;/h3&gt;&lt;p&gt;The pay range for this role is CHF 120,000 – 150,000.&lt;/p&gt;&lt;p&gt;&lt;strong&gt;Benefits&lt;/strong&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Unlimited PTO&lt;/li&gt;&lt;li&gt;Gym stipend&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;&lt;strong&gt;Qualifications&lt;/strong&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;3+ years in security operations&lt;/li&gt;&lt;li&gt;Comfortable with Python; Go is a plus&lt;/li&gt;&lt;/ul&gt;&lt;h4&gt;Equal Opportunity&lt;/h4&gt;&lt;p&gt;Northwind Labs is an equal opportunity employer.&lt;/p&gt;",
+    "employmentType": "FULL_TIME"
+  }
+  </script>
+</head>
+<body>
+  <div id="app_body">
+    <div id="header">
+      <h1 class="app-title">Security Engineer &amp; Incident Responder</h1>
+      <span class="company-name">at Northwind Labs</span>
+      <div class="location">Zürich, ZH</div>
+    </div>
+    <div id="content">
+      <p>Northwind Labs builds tools that keep hospital networks running.</p>
+      <p><strong>About the role</strong></p>
+      <p>You will join a small team that owns detection and response for our cloud estate.</p>
+    </div>
+    <form id="application_form">
+      <label>First Name <input type="text" name="first_name"></label>
+      <button type="submit">Submit Application</button>
+    </form>
+  </div>
+</body>
+</html>

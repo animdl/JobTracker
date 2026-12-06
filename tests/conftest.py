@@ -8,6 +8,7 @@ _RUNTIME_PATTERNS = (
     "settings.json",
     "settings.json.tmp-*",
     "recovery-draft.json",
+    "recovery-draft.json.tmp-*",
     "applications.csv",
     "applications.csv.tmp-*",
 )

@@ -1,0 +1,24 @@
+[project]
+name = "jobtracker"
+version = "0.1.0"
+description = "Portable job-application tracker"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "beautifulsoup4>=4.15.0",
+    "customtkinter>=6.0.0",
+    "httpx>=0.29.0",
+    "lxml>=6.2.1",
+]
+
+[project.gui-scripts]
+jobtracker = "jobtracker.__main__:main"
+
+[dependency-groups]
+dev = [
+    "pyinstaller>=6.22.3",
+    "pytest>=9.2.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14"]
+build-backend = "uv_build"

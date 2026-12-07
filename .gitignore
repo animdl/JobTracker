@@ -1,2 +1,19 @@
+# Python
 __pycache__/
-.venv
+*.py[cod]
+
+# Local environment
+.venv/
+.pytest_cache/
+
+# PyInstaller build artifacts
+build/
+dist/
+*.spec
+
+# Runtime files written to the project root by development runs
+/settings.json
+/settings.json.tmp-*
+/recovery-draft.json
+/recovery-draft.json.tmp-*
+/applications.csv.tmp-*

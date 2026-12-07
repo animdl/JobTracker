@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!-- Hand-built fixture: one JSON-LD script is not valid JSON and the other
+     JobPosting (inside @graph) has fields but no description, so the
+     description must come from the visible <article>. Company and content
+     are fictional. -->
+<html>
+<head>
+  <meta charset="utf-8">
+  <script type="application/ld+json">
+    {"@type": "JobPosting", "title": "Broken", "description": "<p>never read</p>",,}
+  </script>
+  <script type="application/ld+json; charset=utf-8">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {"@type": "WebSite", "name": "Tailspin Careers"},
+      {
+        "@type": ["JobPosting"],
+        "title": "Data Analyst",
+        "hiringOrganization": {"@type": "Organization", "name": "Tailspin Toys"},
+        "identifier": {"@type": "PropertyValue", "name": "Tailspin Toys", "value": 98213.5},
+        "jobLocation": {"@type": "Place", "address": {"@type": "PostalAddress", "addressCountry": "US"}}
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <article class="posting">
+    <h1>Data Analyst</h1>
+    <p><strong>Overview:</strong> Tailspin Toys is looking for an analyst to own weekly sales reporting.</p>
+    <p><strong>You will:</strong></p>
+    <ul>
+      <li>Build dashboards for the retail team.</li>
+      <li>Answer ad-hoc questions with SQL.</li>
+    </ul>
+    <p><b>Our Mission</b></p>
+    <p>Make every kid's birthday better.</p>
+    <p>Requisition: 77-104</p>
+  </article>
+</body>
+</html>
